@@ -2346,7 +2346,7 @@ function ItemClass:UpdateRunes()
 	local baseType, specificType = self:GetSocketedAugmentTypes()
 	local soulCoreTypes = self.socketedSoulCoreTypes
 	local socketMods = { }
-	local otherIdolUnlockers, isOtherIdolUnlocker = 0, { }
+	local otherIdolUnlockCount, grantsOtherIdolUnlock = 0, { }
 	for i = 1, self.itemSocketCount do
 		local name = self.runes[i]
 		if name and name ~= "None" then
@@ -2371,9 +2371,9 @@ function ItemClass:UpdateRunes()
 				for _, modLine in ipairs(mod) do
 					local modList = modLib.parseMod(modLine)
 					for _, parsed in ipairs(modList or { }) do
-						if parsed.name == "SocketedOtherIdolsUseBondedModifiers" and not isOtherIdolUnlocker[i] then
-							isOtherIdolUnlocker[i] = true
-							otherIdolUnlockers = otherIdolUnlockers + 1
+						if parsed.name == "SocketedOtherIdolsUseBondedModifiers" and not grantsOtherIdolUnlock[i] then
+							grantsOtherIdolUnlock[i] = true
+							otherIdolUnlockCount = otherIdolUnlockCount + 1
 						end
 					end
 				end
@@ -2383,8 +2383,8 @@ function ItemClass:UpdateRunes()
 	for i = 1, self.itemSocketCount do
 		local gatheredMods = socketMods[i]
 		if gatheredMods then
-			-- An unlocker does not unlock its own Bonded modifiers, only those of other Idols.
-			local unlockedByOtherIdol = otherIdolUnlockers - (isOtherIdolUnlocker[i] and 1 or 0) > 0
+			-- An Idol granting the unlock does not unlock its own Bonded modifiers, only those of other Idols.
+			local unlockedByOtherIdol = otherIdolUnlockCount - (grantsOtherIdolUnlock[i] and 1 or 0) > 0
 			for _, mod in ipairs(gatheredMods) do
 				for i, modLine in ipairs(mod) do
 					addModLine(mod, modLine, mod.statOrder and mod.statOrder[i], false)
