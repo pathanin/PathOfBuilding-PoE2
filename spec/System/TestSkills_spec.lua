@@ -1115,21 +1115,29 @@ describe("TestSkills", function()
 	end)
 
 	it("Test corrupted blood config", function()
+		-- 1.0 reworked Corrupted Blood from a stacking damage over time into a pool that doubles Life lost
+		-- to damage until it is used up (official 1.0.0 patch notes). Corrupted Cry's 1.0 data accordingly
+		-- dropped base_physical_damage_to_deal_per_minute for skill_corrupted_blood_amount_to_apply, so it no
+		-- longer deals Corrupted Blood DPS and the legacy stage count must not conjure any back.
 		build.skillsTab:PasteSocketGroup("Seismic Cry 20/0  1\nCorrupting Cry I 1/0  1")
 		runCallback("OnFrame")
 		selectActiveSkillById(build.skillsTab.socketGroupList[#build.skillsTab.socketGroupList], "TriggeredCorruptingCryPlayer")
+		assert.are.equal("TriggeredCorruptingCryPlayer", build.calcsTab.mainEnv.player.mainSkill.activeEffect.grantedEffect.id)
+		local corruptedBloodStat
+		for _, stat in ipairs(build.calcsTab.mainEnv.player.mainSkill.activeEffect.grantedEffect.statSets[1].stats) do
+			if stat == "skill_corrupted_blood_amount_to_apply" then
+				corruptedBloodStat = stat
+			end
+		end
+		assert.is_not_nil(corruptedBloodStat)
+		assert.are.equal(0, build.calcsTab.mainOutput.CorruptingBloodDPS or 0)
 
-		local baseCorruptingCryDps = build.calcsTab.mainOutput.CorruptingBloodDPS -- placeholder/input is 10
-
-		build.configTab.input.conditionCorruptingCryStages = 5
-		build.configTab:BuildModList()
-		runCallback("OnFrame")
-		assert.True(baseCorruptingCryDps > build.calcsTab.mainOutput.CorruptingBloodDPS)
-
-		build.configTab.input.conditionCorruptingCryStages = 100 -- test limit
-		build.configTab:BuildModList()
-		runCallback("OnFrame")
-		assert.True(baseCorruptingCryDps == build.calcsTab.mainOutput.CorruptingBloodDPS)
+		for _, stages in ipairs({ 5, 100 }) do
+			build.configTab.input.conditionCorruptingCryStages = stages
+			build.configTab:BuildModList()
+			runCallback("OnFrame")
+			assert.are.equal(0, build.calcsTab.mainOutput.CorruptingBloodDPS or 0)
+		end
 	end)
 
 	it("support-granted active skills inherit the linked active skill level", function()
