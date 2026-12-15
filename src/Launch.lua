@@ -25,6 +25,7 @@ if jit.os == "OSX" then
 	-- session, depending on ASLR). Reserve one 32MB code area on the first compile, while
 	-- the window is still free, so the traces never need another one. This must come after
 	-- the jit.opt.start above, which would otherwise reset maxmcode.
+	-- cspell:ignore sizemcode
 	jit.opt.start('sizemcode=32768', 'maxmcode=65536')
 end
 collectgarbage("setpause", 400)
