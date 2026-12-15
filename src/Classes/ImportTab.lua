@@ -953,24 +953,37 @@ function ImportTabClass:ImportPassiveTreeAndJewels(charData)
 		end
 	end
 
-	self.build.spec:ImportFromNodeList(charData.class, nil, nil, charPassiveData.alternate_ascendancy or 0, hashes, weaponSets, {}, charPassiveData.mastery_effects or {}, latestTreeVersion)
+	local variantOverrides = {}
+	local tree = main:LoadTree(latestTreeVersion)
+	for skillId, nodeInfo in pairs(charPassiveData.skill_overrides) do
+		local id = tonumber(skillId)
+		local node = id and tree.nodes[id]
+		if node and node.isMultipleChoiceVariant then
+			local matched = false
+			for _, option in ipairs(node.options) do
+				if option.dn == nodeInfo.name then
+					variantOverrides[id] = { variantEffectId = option.effectId }
+					matched = true
+					break
+				end
+			end
+			if not matched then
+				ConPrintf("[ImportPassiveTreeAndJewels] Unknown variant '%s' for node %s", tostring(nodeInfo.name), tostring(skillId))
+			end
+		end
+	end
+
+	self.build.spec:ImportFromNodeList(charData.class, nil, nil, charPassiveData.alternate_ascendancy or 0, hashes, weaponSets, variantOverrides, charPassiveData.mastery_effects or {}, latestTreeVersion)
 
 	-- workaround to update the ui to last option
 	self.build.treeTab.controls.versionSelect.selIndex = #self.build.treeTab.treeVersions
 	-- attributes nodes
 	for skillId, nodeInfo in pairs(charPassiveData.skill_overrides) do
-		local changeAttributeId = 0
-		if nodeInfo.name == "Intelligence" then
-			changeAttributeId = 3
-		elseif nodeInfo.name == "Dexterity" then
-			changeAttributeId = 2
-		elseif nodeInfo.name == "Strength" then
-			changeAttributeId = 1
-		end
-
-		if changeAttributeId > 0 then
-			local id = tonumber(skillId)
-			self.build.spec:SwitchAttributeNode(id, changeAttributeId)
+		local id = tonumber(skillId)
+		local changeAttributeIndex = self.build.spec:GetAttributeIndexForNodeId(id, nodeInfo.name)
+		
+		if changeAttributeIndex > 0 then
+			self.build.spec:SwitchAttributeNode(id, changeAttributeIndex)
 			local node = self.build.spec.nodes[id]
 
 			if node then
@@ -1013,6 +1026,8 @@ local function getSocketGroupReimportKey(socketGroup)
 	end
 	return table.concat({
 		tostring(#socketGroup.gemList),
+		-- Same-name variants can arrive in a different order on reimport.
+		socketGroup.gemList[1] and socketGroup.gemList[1].skillId or "",
 		table.concat(gemNameParts, SOCKET_GROUP_REIMPORT_KEY_SEPARATOR),
 	}, SOCKET_GROUP_REIMPORT_KEY_SEPARATOR)
 end
@@ -1047,6 +1062,9 @@ local function snapshotSocketGroupReimportState(socketGroup, isMainGroup)
 		enabled = socketGroup.enabled,
 		includeInFullDPS = socketGroup.includeInFullDPS,
 		groupCount = socketGroup.groupCount,
+		set1 = socketGroup.set1,
+		set2 = socketGroup.set2,
+		set3 = socketGroup.set3,
 		label = socketGroup.label,
 		mainActiveSkill = socketGroup.mainActiveSkill,
 		mainActiveSkillCalcs = socketGroup.mainActiveSkillCalcs,
@@ -1082,6 +1100,9 @@ local function applySocketGroupReimportState(socketGroup, state)
 	socketGroup.enabled = state.enabled
 	socketGroup.includeInFullDPS = state.includeInFullDPS
 	socketGroup.groupCount = state.groupCount
+	socketGroup.set1 = state.set1
+	socketGroup.set2 = state.set2
+	socketGroup.set3 = state.set3
 	socketGroup.label = state.label
 	socketGroup.mainActiveSkill = state.mainActiveSkill
 	socketGroup.mainActiveSkillCalcs = state.mainActiveSkillCalcs
@@ -1137,6 +1158,46 @@ function ImportTabClass:ImportItemsAndSkills(charData)
 		self:ImportItem(itemData)
 	end
 
+	-- Several default attacks share a name. Resolve variants from the same weapon pairs as CalcSetup.
+	local defaultSkills = { }
+	local itemsTab = self.build.itemsTab
+	for set = 1, itemsTab:GetWeaponSetCount() do
+		local mainItem = itemsTab.items[itemsTab.activeItemSet[weaponSetSlotName("Weapon 1", set)].selItemId]
+		local offItem = itemsTab.items[itemsTab.activeItemSet[weaponSetSlotName("Weapon 2", set)].selItemId]
+		local mainSkills, offSkills = itemLib.getDefaultSkills(mainItem, offItem)
+		for hand, gems in ipairs({ mainSkills, offSkills }) do
+			local item = hand == 1 and mainItem or offItem
+			for _, gem in ipairs(gems) do
+				if gem then
+					defaultSkills[gem.name] = defaultSkills[gem.name] or { }
+					t_insert(defaultSkills[gem.name], { id = gem.id, base = item and item.base, weaponSet = set })
+				end
+			end
+		end
+	end
+
+	-- Reserve exact weapon matches before assigning entries without requirements.
+	-- The character response need not list same-name skills in weapon set order.
+	local matchedSkills = { }
+	for _, skill in pairs(charData.skills) do
+		local requirement = skill.weaponRequirements and skill.weaponRequirements[1]
+		local value = requirement and requirement.values and requirement.values[1]
+		if value and value[1] then
+			local requiredType = escapeGGGString(value[1])
+			local name = sanitiseText(skill.typeLine)
+			local variants = defaultSkills[name]
+			local index = variants and isValueInArrayPred(variants, function(variant)
+				local base = variant.base
+				return base and (base.type == requiredType or base.subType == requiredType or base.tags[requiredType:lower()])
+			end)
+			if index then
+				matchedSkills[skill] = t_remove(variants, index)
+			elseif name == "Mace Strike" and requiredType == "Two Hand Mace" then
+				matchedSkills[skill] = { id = self.build.data.characterMeleeSkills[requiredType].Any[1].id }
+			end
+		end
+	end
+
 	local funcGetGemInstance = function(skillData)
 		local typeLine = sanitiseText(skillData.typeLine) .. (skillData.support and " Support" or "")
 		local gemId = self.build.data.gemForBaseName[typeLine:lower()]
@@ -1148,25 +1209,13 @@ function ImportTabClass:ImportItemsAndSkills(charData)
 			gemId = "Metadata/Items/Gems/SkillGemSummonBeast"
 		end
 
-		-- Prefer the character skill requirement, then fall back to equipped items for older responses and dual wielding.
-		if typeLine:match("Mace Strike") then
-			local weaponRequirement = skillData.weaponRequirements and skillData.weaponRequirements[1]
-			local requiredWeaponType = weaponRequirement and escapeGGGString(weaponRequirement.values[1][1])
-			local mainItem = self.build.itemsTab.items[self.build.itemsTab.activeItemSet["Weapon 1"].selItemId]
-			local offItem = self.build.itemsTab.items[self.build.itemsTab.activeItemSet["Weapon 2"].selItemId]
+		local variants = defaultSkills[typeLine]
+		local variant = matchedSkills[skillData] or variants and variants[1] and t_remove(variants, 1)
+		if variant then
+			gemId = variant.id
+		elseif typeLine == "Mace Strike" then
 			-- Facebreaker uses the one-handed variant when no mace is equipped.
-			local mainType = requiredWeaponType == "Two Hand Mace" and requiredWeaponType
-				or mainItem and mainItem.base.type == "Two Hand Mace" and mainItem.base.type or "One Hand Mace"
-			local offType = requiredWeaponType ~= "Two Hand Mace" and offItem and offItem.base.type or "Unarmed"
-			local maceSkills = self.build.data.characterMeleeSkills[mainType]
-			gemId = (maceSkills[offType] or maceSkills.Unarmed)[1].id
-		elseif typeLine:match("Spear Stab") then
-			local mainItem = self.build.itemsTab.items[self.build.itemsTab.activeItemSet["Weapon 1"].selItemId]
-			local swapItem = self.build.itemsTab.items[self.build.itemsTab.activeItemSet["Weapon 1 Swap"].selItemId]
-			local slot = (not mainItem or mainItem.base.type ~= "Spear") and swapItem and swapItem.base.type == "Spear" and "Weapon 2 Swap" or "Weapon 2"
-			local offItem = self.build.itemsTab.items[self.build.itemsTab.activeItemSet[slot].selItemId]
-			local offType = offItem and offItem.base.tags.buckler and "Buckler" or "Unarmed"
-			gemId = self.build.data.characterMeleeSkills.Spear[offType][1].id
+			gemId = self.build.data.characterMeleeSkills["One Hand Mace"].Any[1].id
 		end
 
 		if gemId then
@@ -1238,15 +1287,18 @@ function ImportTabClass:ImportItemsAndSkills(charData)
 				end
 			end
 
-			return gemInstance
+			return gemInstance, variant and variant.weaponSet
 		end
 		return nil
 	end
+	local unrecognisedGems = { }
+	local defaultWeaponSets = { }
 	for _, skillData in pairs(charData.skills) do
-		local gemInstance = funcGetGemInstance(skillData)
+		local gemInstance, weaponSet = funcGetGemInstance(skillData)
 
 		if gemInstance then
 			local group = { label = "", enabled = true, gemList = { } }
+			defaultWeaponSets[group] = weaponSet
 			t_insert(group.gemList, gemInstance )
 
 			if skillData.socketedItems then
@@ -1254,13 +1306,23 @@ function ImportTabClass:ImportItemsAndSkills(charData)
 					local anotherGemInstance = funcGetGemInstance(anotherSkillData)
 					if anotherGemInstance then
 						t_insert(group.gemList, anotherGemInstance )
+					else
+						t_insert(unrecognisedGems, sanitiseText(anotherSkillData.typeLine))
 					end
 				end
 			end
 
 			t_insert(self.build.skillsTab.socketGroupList, group)
 			self.build.skillsTab:ProcessSocketGroup(group)
+		else
+			-- Supports socketed into an unrecognised skill are skipped along with it
+			local supportCount = skillData.socketedItems and #skillData.socketedItems or 0
+			t_insert(unrecognisedGems, sanitiseText(skillData.typeLine) .. (supportCount > 0 and s_format(" (and %d socketed support%s)", supportCount, supportCount == 1 and "" or "s") or ""))
 		end
+	end
+	if unrecognisedGems[1] then
+		self.charImportStatus = colorCodes.WARNING..s_format("Items and skills imported, but %d unrecognised gem%s skipped.", #unrecognisedGems, #unrecognisedGems == 1 and " was" or "s were")
+		main:OpenMessagePopup("Unrecognised Gems", "These gems are not recognised by this version of Path of Building and were not imported:\n"..t_concat(unrecognisedGems, "\n"))
 	end
 
 	if skillOrder then
@@ -1305,7 +1367,15 @@ function ImportTabClass:ImportItemsAndSkills(charData)
 		for index, socketGroup in ipairs(self.build.skillsTab.socketGroupList) do
 			local stateList = preservedSocketGroupStateByKey[getSocketGroupReimportKey(socketGroup)]
 			if stateList and stateList[1] then
-				local state = t_remove(stateList, 1)
+				-- Two sets can grant the same skill ID with identical supports.
+				local weaponSet = defaultWeaponSets[socketGroup]
+				local match
+				if weaponSet and #stateList > 1 then
+					match = isValueInArrayPred(stateList, function(state)
+						return state["set" .. weaponSet]
+					end)
+				end
+				local state = t_remove(stateList, match or 1)
 				applySocketGroupReimportState(socketGroup, state)
 				if state.isMainGroup then
 					restoredMainSocketGroup = index
@@ -1314,6 +1384,12 @@ function ImportTabClass:ImportItemsAndSkills(charData)
 		end
 		if restoredMainSocketGroup then
 			self.build.mainSocketGroup = restoredMainSocketGroup
+		end
+	end
+	-- A default skill follows its current equipment, even if the saved group was disabled or moved.
+	for group, weaponSet in pairs(defaultWeaponSets) do
+		for set = 1, 3 do
+			group["set" .. set] = set == weaponSet
 		end
 	end
 	if mainSkillEmpty then
@@ -1331,7 +1407,8 @@ function ImportTabClass:ImportItemsAndSkills(charData)
 end
 
 local rarityMap = { [0] = "NORMAL", "MAGIC", "RARE", "UNIQUE", [9] = "RELIC", [10] = "RELIC", [11] = "NORMAL", [12] = "MAGIC", [13] = "RARE", [14] = "UNIQUE" }
-local slotMap = { ["Weapon"] = "Weapon 1", ["Offhand"] = "Weapon 2", ["Weapon2"] = "Weapon 1 Swap", ["Offhand2"] = "Weapon 2 Swap", ["Helm"] = "Helmet", ["BodyArmour"] = "Body Armour", ["Gloves"] = "Gloves", ["Boots"] = "Boots", ["Amulet"] = "Amulet", ["Ring"] = "Ring 1", ["Ring2"] = "Ring 2", ["Ring3"] = "Ring 3", ["Belt"] = "Belt", ["IncursionArmLeft"] = "Arm 2", ["IncursionArmRight"] = "Arm 1", ["IncursionLegLeft"] = "Leg 2", ["IncursionLegRight"] = "Leg 1" }
+local slotMap = { ["Weapon"] = "Weapon 1", ["Offhand"] = "Weapon 2", ["Weapon2"] = "Weapon 1 Swap", ["Offhand2"] = "Weapon 2 Swap", ["Weapon3"] = "Weapon 1 Set 3", ["Offhand3"] = "Weapon 2 Set 3", ["Helm"] = "Helmet", ["BodyArmour"] = "Body Armour", ["Gloves"] = "Gloves", ["Boots"] = "Boots", ["Amulet"] = "Amulet", ["Ring"] = "Ring 1", ["Ring2"] = "Ring 2", ["Ring3"] = "Ring 3", ["Belt"] = "Belt", ["IncursionArmLeft"] = "Arm 2", ["IncursionArmRight"] = "Arm 1", ["IncursionLegLeft"] = "Leg 2", ["IncursionLegRight"] = "Leg 1", ["AssassinCoin1"] = "Prospero's Coin 1", ["AssassinCoin2"] = "Prospero's Coin 2", }
+local weaponSwapInventories = { ["Weapon2"] = true, ["Offhand2"] = true, ["Weapon3"] = true, ["Offhand3"] = true }
 
 function ImportTabClass:ImportItem(itemData, slotName)
 	if not slotName then
@@ -1353,7 +1430,7 @@ function ImportTabClass:ImportItem(itemData, slotName)
 			else
 				slotName = "Flask "..(itemData.x + 1)
 			end
-		elseif not (self.controls.charImportItemsIgnoreWeaponSwap.state and (itemData.inventoryId == "Weapon2" or itemData.inventoryId == "Offhand2")) then
+		elseif not (self.controls.charImportItemsIgnoreWeaponSwap.state and weaponSwapInventories[itemData.inventoryId]) then
 			slotName = slotMap[itemData.inventoryId]
 		end
 	end
@@ -1370,11 +1447,7 @@ function ImportTabClass:ImportItem(itemData, slotName)
 		item.title = sanitiseText(itemData.name)
 		item.baseName = sanitiseText(itemData.typeLine):gsub("Synthesised ","")
 		item.name = item.title .. ", " .. item.baseName
-		if item.baseName == "Two-Toned Boots" then
-			-- Hack for Two-Toned Boots
-			item.baseName = "Two-Toned Boots (Armour/Energy Shield)"
-		end
-		item.base = self.build.data.itemBases[item.baseName]
+		item.base = self.build.data.getItemBase(item.baseName)
 		if item.base then
 			item.type = item.base.type
 		else
@@ -1395,27 +1468,17 @@ function ImportTabClass:ImportItem(itemData, slotName)
 			itemData.implicitMods = { }
 			itemData.explicitMods = { }
 		end
-		for baseName, baseData in pairs(self.build.data.itemBases) do
+		for baseName, baseList in pairs(self.build.data.itemBasesByName) do
 			local s, e = item.name:find(baseName, 1, true)
-			if s then
+			if s and not self.build.data.renamedBases[baseName] then
 				item.baseName = baseName
 				item.namePrefix = item.name:sub(1, s - 1)
 				item.nameSuffix = item.name:sub(e + 1)
-				item.type = baseData.type
+				item.type = baseList[1].type
 				break
 			end
 		end
-		if not item.baseName then
-			local s, e = item.name:find("Two-Toned Boots", 1, true)
-			if s then
-				-- Hack for Two-Toned Boots
-				item.baseName = "Two-Toned Boots (Armour/Energy Shield)"
-				item.namePrefix = item.name:sub(1, s - 1)
-				item.nameSuffix = item.name:sub(e + 1)
-				item.type = "Boots"
-			end
-		end
-		item.base = self.build.data.itemBases[item.baseName]
+		item.base = self.build.data.getItemBase(item.baseName)
 	end
 	if not item.base or not item.rarity then
 		return
@@ -1438,18 +1501,6 @@ function ImportTabClass:ImportItem(itemData, slotName)
 				item.jewelRadiusLabel = property.values[1][1]
 			elseif propertyName == "Limited to" then
 				item.limit = tonumber(property.values[1][1])
-			elseif propertyName == "Evasion Rating" then
-				if item.baseName == "Two-Toned Boots (Armour/Energy Shield)" then
-					-- Another hack for Two-Toned Boots
-					item.baseName = "Two-Toned Boots (Armour/Evasion)"
-					item.base = self.build.data.itemBases[item.baseName]
-				end
-			elseif propertyName == "Energy Shield" then
-				if item.baseName == "Two-Toned Boots (Armour/Evasion)" then
-					-- Yet another hack for Two-Toned Boots
-					item.baseName = "Two-Toned Boots (Evasion/Energy Shield)"
-					item.base = self.build.data.itemBases[item.baseName]
-				end
 			end
 			if propertyName == "Energy Shield" or propertyName == "Runic Ward" or propertyName == "Armour" or propertyName == "Evasion Rating" then
 				item.armourData = item.armourData or { }
@@ -1588,6 +1639,8 @@ function ImportTabClass:ImportItem(itemData, slotName)
 	end
 
 	-- Add and equip the new item
+	-- Leave same-named bases to be resolved from the imported implicits instead of saving the default
+	item.base = nil
 	item:BuildAndParseRaw()
 	--ConPrintf("%s", item.raw)
 	if item.base then
