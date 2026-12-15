@@ -390,6 +390,9 @@ statMap = {
 #skill WyvernFlameBreathPlayer
 #set WyvernFlameBreathPlayer
 #flags attack area duration
+-- 1.0 dropped channelled_skill_do_not_go_on_cooldown_on_finishing_channel: the cooldown now starts when the
+-- channel ends, so it gates channel starts, not the attacks made while channelling.
+#baseMod flag("CooldownDoesNotLimitSkillSpeed")
 #mods
 #skillEnd
 

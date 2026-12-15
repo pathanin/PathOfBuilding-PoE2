@@ -5643,6 +5643,11 @@ skills["WyvernFlameBreathPlayer"] = {
 				area = true,
 				duration = true,
 			},
+			-- 1.0 dropped channelled_skill_do_not_go_on_cooldown_on_finishing_channel: the cooldown now starts when the
+			-- channel ends, so it gates channel starts, not the attacks made while channelling.
+			baseMods = {
+				flag("CooldownDoesNotLimitSkillSpeed"),
+			},
 			constantStats = {
 				{ "active_skill_base_area_of_effect_radius", 70 },
 				{ "active_skill_base_secondary_area_of_effect_radius", 20 },
