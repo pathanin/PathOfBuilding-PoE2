@@ -41,10 +41,12 @@ Confirm both repos against this table each run before acting on it:
 
 Where the fork-only macOS-port patches live — orientation only, **never ground truth**; step 1 computes the real list every run, since the port grows:
 
-- **PoB-PoE2:** a few files under `src/`, notably `src/Launch.lua`'s `jit.os == "OSX"` JIT-disable block (`jit.off()`).
+- **PoB-PoE2:** a few files under `src/`, notably `src/Launch.lua`'s `jit.os == "OSX"` block, which reserves one large JIT code area (`jit.opt.start('sizemcode=32768', 'maxmcode=65536')`). It replaced an older `jit.off()`.
 - **SimpleGraphic:** `vcpkg-ports/ports/luajit/<version>/` (exec bit on `configure`, `INSTALL_TSYMNAME=luajit-lnk`, null-safe getenv macros in `pob-wide-crt.patch`), `cmake/FindLuaJIT.cmake`, `CMakeLists.txt`, several files under `engine/` (missing includes, `Sleep()` → `sleep_for`, ANGLE Metal backend, Cmd→CTRL), `macos-launcher/pob_launch.c`, `vcpkg.json` / `vcpkg-configuration.json`, and submodule pins.
 
 **CI runs on both forks** (verified 2026-07-23 — supersedes an older "0 workflow runs" belief). PoB-PoE2: `check_modcache`, `run_tests` ×3, `spellcheck` — ~2 min. SimpleGraphic: `build_dll (x64, windows-2022)` — **~24 min**, builds deps from source.
+
+**CI hides failures behind the first one.** `run_tests` splits `spec/System` into 3 shards and each shard stops at its first failing spec file. A red shard therefore says nothing about the specs after it, and upstream's own CI can be hiding more breakage than it shows. Before calling a sync green, run every spec file locally so the full list of failures is known.
 
 **Windows CI cannot validate the macOS fixes.** In `pob-wide-crt.patch` the `_lua_getenvcopy`/`_lua_getenvfree` **macros** live in the `#else` non-Windows branch; Windows compiles the **function bodies** instead. `INSTALL_TSYMNAME` and the `configure` exec bit are osx-triplet-only. Windows green only proves the patch still applies and Windows isn't regressed. **Corollary: a Windows CI failure is provably not caused by macOS-only patch edits** — investigate upstream's change, never revert the fork's macOS fixes to make CI pass.
 
@@ -169,4 +171,4 @@ Both repos run **in parallel through step 7**, not one repo fully then the other
 - **`Auth token expired` / `Failed to recreate auth token: Response code: 400`** at app startup — the user's expired PoE OAuth token. Unrelated to the runtime.
 - **`missing node <id>` lines** during passive-tree processing — pre-existing tree-data warnings, independent of LuaJIT version.
 - **`SimpleGraphic v2.5 x86 Release`** in the banner on arm64 — cosmetic version string.
-- **Startup ~9 s vs a historical ~3.7 s** — the `Startup time:` figure prints before the OAuth calls, so those don't explain it; the likely cause is the macOS `jit.off()` patch. Expected tradeoff, not a regression. Do not open a perf investigation.
+- **A first launch with a cold disk cache takes ~8 s** (warm launches are ~2–3 s). This is disk caching, not the JIT setting: measured 2026-12-16, warm startup was the same with the JIT off, on, and tuned. Do not open a perf investigation over one slow cold start.
