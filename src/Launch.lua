@@ -18,13 +18,15 @@ launch = { }
 SetMainObject(launch)
 jit.opt.start('maxtrace=20000', 'maxmcode=8192')
 if jit.os == "OSX" then
-	-- On arm64, LuaJIT must place compiled code within +-64MB of its own VM code. On macOS
-	-- that window sits at the 4GB __PAGEZERO boundary and the heap soon fills it. Each time
-	-- no space is left in range, LuaJIT flushes every compiled trace and starts over, and
-	-- the recompile storm stalls the UI for seconds (hundreds to thousands of flushes per
-	-- session, depending on ASLR). Reserve one 32MB code area on the first compile, while
-	-- the window is still free, so the traces never need another one. This must come after
-	-- the jit.opt.start above, which would otherwise reset maxmcode.
+	-- On arm64, LuaJIT keeps all compiled code within +-64MB of its first code area, which it
+	-- tries to place next to its own VM code. On macOS that region sits at the 4GB __PAGEZERO
+	-- boundary and the heap soon fills it. When a new area no longer fits in range, LuaJIT
+	-- flushes every compiled trace and starts over, and the recompile storm stalls the UI for
+	-- seconds (hundreds to thousands of flushes per session, depending on ASLR). Reserve one
+	-- 32MB code area on the first compile, while the range is still free. Every measured
+	-- session fit in it with no second area and no flush; one that outgrows it can still
+	-- flush, as before. This must come after the jit.opt.start above, which would otherwise
+	-- reset maxmcode.
 	-- cspell:ignore sizemcode
 	jit.opt.start('sizemcode=32768', 'maxmcode=65536')
 end

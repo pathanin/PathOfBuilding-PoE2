@@ -174,4 +174,4 @@ Both repos run **in parallel through step 7**, not one repo fully then the other
 - **`Auth token expired` / `Failed to recreate auth token: Response code: 400`** at app startup — the user's expired PoE OAuth token. Unrelated to the runtime.
 - **`missing node <id>` lines** during passive-tree processing — pre-existing tree-data warnings, independent of LuaJIT version.
 - **`SimpleGraphic v2.5 x86 Release`** in the banner on arm64 — cosmetic version string.
-- **A first launch with a cold disk cache takes ~8 s** (warm launches are ~2–3 s). This is disk caching, not the JIT setting: measured 2026-12-16, warm startup was the same with the JIT off, on, and tuned. Do not open a perf investigation over one slow cold start.
+- **A first launch with a cold disk cache takes ~8 s** (warm launches are ~2–3 s). It is not the JIT setting: measured 2026-12-16, warm startup was the same with the JIT off, on, and tuned. Only the first launch was slow, which points to a cold disk cache, but that cause was not measured directly. Do not open a perf investigation over one slow cold start.
