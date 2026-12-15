@@ -18,11 +18,14 @@ launch = { }
 SetMainObject(launch)
 jit.opt.start('maxtrace=20000', 'maxmcode=8192')
 if jit.os == "OSX" then
-	-- Upstream LuaJIT forces external (system) unwinding on Darwin, so every JIT trace
-	-- abort - a routine, frequent event, not an error - pays the cost of a full libunwind/
-	-- dyld stack walk instead of LuaJIT's cheap internal unwinder. That makes normal UI
-	-- interaction stall for seconds at a time. Running in interpreter-only mode avoids it.
-	jit.off()
+	-- On arm64, LuaJIT must place compiled code within +-64MB of its own VM code. On macOS
+	-- that window sits at the 4GB __PAGEZERO boundary and the heap soon fills it. Each time
+	-- no space is left in range, LuaJIT flushes every compiled trace and starts over, and
+	-- the recompile storm stalls the UI for seconds (hundreds to thousands of flushes per
+	-- session, depending on ASLR). Reserve one 32MB code area on the first compile, while
+	-- the window is still free, so the traces never need another one. This must come after
+	-- the jit.opt.start above, which would otherwise reset maxmcode.
+	jit.opt.start('sizemcode=32768', 'maxmcode=65536')
 end
 collectgarbage("setpause", 400)
 
