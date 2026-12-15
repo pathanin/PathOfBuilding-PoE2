@@ -2308,10 +2308,13 @@ function ItemClass:UpdateRunes()
 	local statOrder = {}
 	-- Normal and Bonded stats share display ordering and stacking, but Bonded is only
 	-- added for display; it is not part of the text sent to the modifier parser.
-	local addModLine = function(mod, line, order, bonded)
+	-- unlockedByOtherIdol: a Bonded line of an Idol that another Idol in this item unlocks
+	-- ("Other Idols socketed in this item gain the benefits of their Bonded modifiers").
+	-- It is part of the key so a line is never merged with one whose unlock state differs.
+	local addModLine = function(mod, line, order, bonded, unlockedByOtherIdol)
 		local orderValue = order or 0
 		local displayLine = bonded and "Bonded: " .. line or line
-		local orderKey = mod.type .. ":" .. (bonded and "Bonded:" or "") .. orderValue
+		local orderKey = mod.type .. ":" .. (bonded and "Bonded:" or "") .. (unlockedByOtherIdol and "OtherIdol:" or "") .. orderValue
 		if statOrder[orderKey] then
 			-- Combine stats
 			local start = 1
@@ -2329,6 +2332,7 @@ function ItemClass:UpdateRunes()
 			local modLine = { line = displayLine, order = orderValue, modList = modList or { }, extra = extra, rune = true, enchant = true, augmentType = mod.type }
 			if bonded then
 				modLine.bonded = true
+				modLine.bondedUnlockedByOtherIdol = unlockedByOtherIdol or nil
 			end
 			for l = 1, #self.runeModLines + 1 do
 				if not self.runeModLines[l] or self.runeModLines[l].order > orderValue then
@@ -2341,11 +2345,14 @@ function ItemClass:UpdateRunes()
 	end
 	local baseType, specificType = self:GetSocketedAugmentTypes()
 	local soulCoreTypes = self.socketedSoulCoreTypes
+	local socketMods = { }
+	local otherIdolUnlockers, isOtherIdolUnlocker = 0, { }
 	for i = 1, self.itemSocketCount do
 		local name = self.runes[i]
 		if name and name ~= "None" then
 			local rune = data.itemMods.Runes[name]
 			local gatheredMods = { }
+			socketMods[i] = gatheredMods
 			if rune then
 				if rune[baseType] then
 					t_insert(gatheredMods, rune[baseType])
@@ -2361,12 +2368,30 @@ function ItemClass:UpdateRunes()
 				end
 			end
 			for _, mod in ipairs(gatheredMods) do
+				for _, modLine in ipairs(mod) do
+					local modList = modLib.parseMod(modLine)
+					for _, parsed in ipairs(modList or { }) do
+						if parsed.name == "SocketedOtherIdolsUseBondedModifiers" and not isOtherIdolUnlocker[i] then
+							isOtherIdolUnlocker[i] = true
+							otherIdolUnlockers = otherIdolUnlockers + 1
+						end
+					end
+				end
+			end
+		end
+	end
+	for i = 1, self.itemSocketCount do
+		local gatheredMods = socketMods[i]
+		if gatheredMods then
+			-- An unlocker does not unlock its own Bonded modifiers, only those of other Idols.
+			local unlockedByOtherIdol = otherIdolUnlockers - (isOtherIdolUnlocker[i] and 1 or 0) > 0
+			for _, mod in ipairs(gatheredMods) do
 				for i, modLine in ipairs(mod) do
 					addModLine(mod, modLine, mod.statOrder and mod.statOrder[i], false)
 				end
 				if mod.bonded then
 					for i, modLine in ipairs(mod.bonded) do
-						addModLine(mod, modLine, mod.bonded.statOrder and mod.bonded.statOrder[i], true)
+						addModLine(mod, modLine, mod.bonded.statOrder and mod.bonded.statOrder[i], true, mod.type == "Idol" and unlockedByOtherIdol)
 					end
 				end
 			end
@@ -2393,13 +2418,13 @@ end
 -- Return the item's calculated modifiers for a slot, including only Bonded modifiers
 -- enabled by the global Rune/Idol unlock or this item's Idol-only unlock.
 function ItemClass:GetActiveModListForSlotNum(slotNum, canUseBonded)
-	local bondedState = canUseBonded and "all" or self.socketedIdolsUseBondedModifiers and "idol" or nil
+	local bondedState = canUseBonded and "all" or self.socketedIdolsUseBondedModifiers and "idol" or self.socketedOtherIdolsUseBondedModifiers and "otherIdol" or nil
 	if self.activeBondedState ~= bondedState then
 		local baseList = self.baseModList
 		local activeBaseList
 		if bondedState then
 			for _, modLine in ipairs(self.runeModLines or { }) do
-				local canUseBondedMod = modLine.bonded and (bondedState == "all" or modLine.augmentType == "Idol")
+				local canUseBondedMod = modLine.bonded and (bondedState == "all" or modLine.augmentType == "Idol" and (bondedState == "idol" or modLine.bondedUnlockedByOtherIdol))
 				if canUseBondedMod and modLine.bondedModList and modLine.bondedModList[1] then
 					activeBaseList = activeBaseList or new("ModList"):ModList()
 					activeBaseList:AddList(modLine.bondedModList)
@@ -3010,6 +3035,7 @@ function ItemClass:BuildModList()
 		processModLine(modLine)
 	end
 	self.socketedIdolsUseBondedModifiers = calcLocal(baseList, "SocketedIdolsUseBondedModifiers", "FLAG", 0)
+	self.socketedOtherIdolsUseBondedModifiers = calcLocal(baseList, "SocketedOtherIdolsUseBondedModifiers", "FLAG", 0)
 	self.socketedSoulCoreEffectModifier = calcLocal(baseList, "SocketedSoulCoreEffect", "INC", 0) / 100
 	self.socketedRuneEffectModifier = calcLocal(baseList, "SocketedRuneEffect", "INC", 0) / 100
 	self.socketedAugmentItemEffectModifier = calcLocal(baseList, "SocketedAugmentItemEffect", "INC", 0) / 100
