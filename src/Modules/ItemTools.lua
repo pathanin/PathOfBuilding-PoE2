@@ -11,6 +11,108 @@ local m_floor = math.floor
 
 itemLib = { }
 
+local function getCharacterMeleeSkillClass(item)
+	local base = item and item.base
+	if base and base.type == "Shield" then
+		return base.tags.buckler and "Buckler" or base.tags.targe and "Targe" or base.tags.crest and "CrestShield" or "TowerShield"
+	elseif base and base.type == "Trap" then
+		-- CharacterMeleeSkills uses the game's item class ID for traps.
+		return "TrapTool"
+	elseif base and base.weapon then
+		return base.subType or base.type
+	end
+	return "Unarmed"
+end
+
+-- The weapon set owns one implicit. Additional distinct grants stay on the item.
+function itemLib.getImplicitDisplaySkill(item, skills)
+	for _, modLine in ipairs(item.implicitModLines) do
+		local display = skills[modLine.line:lower()]
+		if display and item:CheckModLineVariant(modLine) then
+			return display, modLine.disabled
+		end
+	end
+end
+
+local function getDisplaySkill(item)
+	local skills = item and item.base and data.characterSkillDisplayMods[item.base.type]
+	if not skills then return end
+	-- Keep a distinct implicit, but never add the same skill twice or infer a
+	-- missing base grant when a custom item already supplies a replacement.
+	local implicit, disabled = itemLib.getImplicitDisplaySkill(item, skills)
+	for _, skill in ipairs(item.grantedSkills) do
+		local effect = data.skills[skill.skillId]
+		local display = effect and skills["grants skill: " .. effect.name:lower()]
+		if display and (not implicit or display == implicit) then
+			return display, true, true
+		end
+	end
+	if implicit then return implicit, disabled end
+	-- Imports and saved items may omit the built-in skill.
+	for _, line in ipairs(item.base.implicitLines) do
+		local display = skills[line:lower()]
+		if display then return display end
+	end
+end
+
+local noDefaultSkills = { }
+
+-- Never edit the shared lists from CharacterMeleeSkills. A display mod can
+-- suppress a disabled grant or add a skill specific to an individual base.
+local function applyDisplaySkill(skills, display, disabled)
+	if not display.gem then return skills end
+	if disabled then
+		local index = isValueInArray(skills, display.gem)
+		if index then
+			skills = copyTable(skills, true)
+			t_remove(skills, index)
+		end
+	elseif not display.fromWeaponPair then
+		skills = copyTable(skills, true)
+		t_insert(skills, display.gem)
+	end
+	return skills
+end
+
+-- A specific weapon pair replaces the main-hand fallback. The off-hand skill is independent.
+function itemLib.getDefaultSkills(mainItem, offItem)
+	local mainType = getCharacterMeleeSkillClass(mainItem)
+	local offType = getCharacterMeleeSkillClass(offItem)
+	local skills = data.characterMeleeSkills[mainType]
+	local mainSkills = skills and (skills[offType] or skills.Any) or noDefaultSkills
+	local offSkills = data.characterMeleeSkills.Any[offType] or noDefaultSkills
+	local mainDisplay, mainDisabled, mainGranted = getDisplaySkill(mainItem)
+	local offDisplay, offDisabled = getDisplaySkill(offItem)
+	if mainDisplay and (not mainDisplay.offHandOnly or mainGranted) then
+		mainSkills = applyDisplaySkill(mainSkills, mainDisplay, mainDisabled)
+	end
+	if offItem and offItem.type == "Shield" then
+		-- Legacy and runemastered shields can override their class's grant.
+		if not offDisplay or offDisabled then
+			offSkills = noDefaultSkills
+		elseif offDisplay.gem ~= offSkills[1] then
+			offSkills = { offDisplay.gem }
+		end
+	elseif offDisplay then
+		-- Dual-wield skills can belong to the main-hand pair despite appearing on the off hand.
+		if offDisplay.offHandOnly and offDisplay.fromWeaponPair and isValueInArray(mainSkills, offDisplay.gem) then
+			mainSkills = applyDisplaySkill(mainSkills, offDisplay, offDisabled)
+		else
+			offSkills = applyDisplaySkill(offSkills, offDisplay, offDisabled)
+		end
+	end
+	return mainSkills, offSkills, mainDisplay, offDisplay
+end
+
+local runeforgedPrefixes = { "Runeforged", "Runemastered", "Runefather's" }
+function itemLib.getRuneforgedPrefix(baseName)
+	for _, prefix in ipairs(runeforgedPrefixes) do
+		if baseName:sub(1, #prefix + 1) == prefix .. " " then
+			return prefix
+		end
+	end
+end
+
 local function addRuneforgingBaseMappings(item, bases)
 	-- Older records can omit the current variant's base tag and rely on the header.
 	-- Make that fallback explicit so switching back from a crafted base is stable.
@@ -33,10 +135,14 @@ local function addRuneforgingBaseMappings(item, bases)
 		baseLine.baseVariantList = { [1] = true }
 	end
 	item.baseList = { }
+	item.baseTypeIds = { }
 	for baseId, base in ipairs(bases) do
 		t_insert(item.baseList, base.variantName)
+		item.baseTypeIds[baseId] = base.base.id
 		if baseId > 1 then
-			item.baseLines[base.name] = { line = base.name, baseVariantList = { [baseId] = true } }
+			-- Same name crafts share one base line. Parsing resolves them from their implicits
+			item.baseLines[base.name] = item.baseLines[base.name] or { line = base.name, baseVariantList = {} }
+			item.baseLines[base.name].baseVariantList[baseId] = true
 		end
 	end
 end
@@ -53,7 +159,7 @@ local function addRuneforgingImplicits(item, bases)
 	-- Only update original lines below, not the crafted implicits appended here.
 	local originalImplicitCount = #item.implicitModLines
 	for baseId = 2, #bases do
-		local baseData = data.itemBases[bases[baseId].name]
+		local baseData = bases[baseId].base
 		local craftImplicits = { }
 		local implicitIndex = 0
 		for line in (baseData.implicit or ""):gmatch("[^\n]+") do
@@ -83,20 +189,32 @@ end
 
 -- Add database crafting choices without discarding legacy bases or unique implicits.
 function itemLib.addRuneforgingBaseVariants(item)
-	if item.rarity ~= "UNIQUE" or (item.baseList and next(item.baseList)) then
+	if item.rarity ~= "UNIQUE" or not item.base or (item.baseList and next(item.baseList)) then
 		return
 	end
 	-- Choice 1 always represents the original item, including its legacy bases.
-	local bases = { { name = item.baseName, variantName = "Regular Base" } }
-	local seenBases = { [item.baseName] = true }
+	local bases = { { name = item.baseName, base = item.base, variantName = "Regular Base" } }
+	local seenBases = { [item.base.id] = true }
+	local craftBases = {}
 	for _, craft in ipairs(data.runeforgingCrafts[item.baseName] or { }) do
-		if not seenBases[craft.name] and data.itemBases[craft.name] then
-			seenBases[craft.name] = true
-			t_insert(bases, {
-				name = craft.name,
-				variantName = craft.name:find("Runeforged", 1, true) and "Runeforged" or "Runemastered",
-			})
+		local base = data.itemBases[craft.baseTypeId]
+		if base and not seenBases[base.id] then
+			seenBases[base.id] = true
+			t_insert(craftBases, base)
 		end
+	end
+	for _, base in ipairs(craftBases) do
+		local variantName = itemLib.getRuneforgedPrefix(base.name) or base.name
+		local sameName = {}
+		for _, other in ipairs(craftBases) do
+			if other.name == base.name then
+				t_insert(sameName, other)
+			end
+		end
+		if #sameName > 1 then
+			variantName = variantName .. ": " .. data.getItemBaseDistinction(base, sameName)
+		end
+		t_insert(bases, { name = base.name, base = base, variantName = variantName })
 	end
 	if #bases == 1 then
 		return

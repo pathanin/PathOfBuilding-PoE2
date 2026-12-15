@@ -635,6 +635,28 @@ describe("Versioned item variants", function()
 			assert.equals("Runemastered Ironclad Vestments", item.baseName)
 		end)
 
+		it("offers each same-named craft base and resolves the selected one", function()
+			-- Serle's Grit, Duality and Twisted Empyrean have crafts that share implicits and only differ in weapon stats
+			for _, key in ipairs({ "Headhunter, Heavy Belt", "Serle's Grit, Kalguuran Forgehammer", "Duality, Warding Quarterstaff", "Twisted Empyrean, Aberrant Sledge" }) do
+				local item = dbItem(key)
+				local expectedIds = { }
+				local seen = { [item.base.id] = true }
+				for _, craft in ipairs(data.runeforgingCrafts[item.baseName]) do
+					if data.itemBases[craft.baseTypeId] and not seen[craft.baseTypeId] then
+						seen[craft.baseTypeId] = true
+						table.insert(expectedIds, craft.baseTypeId)
+					end
+				end
+				assert.equals(#expectedIds + 1, #item.baseList)
+				for index, expectedId in ipairs(expectedIds) do
+					item.selectedBase = index + 1
+					item:BuildAndParseRaw()
+					assert.equals(expectedId, item.base.id)
+					assert.equals(expectedId, new("Item"):Item(item.raw).base.id)
+				end
+			end
+		end)
+
 		it("leaves bases without runeforging crafts alone", function()
 			assert.is_nil(data.runeforgingCrafts["Gold Ring"])
 			local item = dbItem("Andvarius, Gold Ring")
@@ -681,7 +703,7 @@ describe("Versioned item variants", function()
 			end
 		end)
 
-		it("replaces changed base implicits while preserving unique implicits", function()
+		it("preserves shared base implicits and unique implicits across crafting choices", function()
 			local item = new("Item"):Item([[
 				Rarity: Unique
 				Craft Implicit Test
@@ -705,8 +727,33 @@ describe("Versioned item variants", function()
 						assert.equals(0.2, modLine.range)
 					end
 				end
-				assert.equals(baseId == 1 or nil, active["+(5-10)% to Critical Damage Bonus"])
+				assert.is_true(active["+(5-10)% to Critical Damage Bonus"])
 				assert.equals(baseId == 2 or nil, active["(30-40)% increased effect of Fully Broken Armour"])
+			end
+		end)
+
+		it("replaces changed base implicits while preserving unique implicits", function()
+			local item = new("Item"):Item([[
+				Rarity: Unique
+				Craft Implicit Test
+				Adorned Coat
+				Implicits: 2
+				You are Immune to Bleeding
+				+17 to maximum Life
+			]])
+			itemLib.addRuneforgingBaseVariants(item)
+			for _, baseId in ipairs({ 1, 3, 1 }) do
+				item.selectedBase = baseId
+				item:BuildAndParseRaw()
+				assert.equals(17, item.baseModList:Sum("BASE", nil, "Life"))
+				local active = { }
+				for _, modLine in ipairs(item.implicitModLines) do
+					if item:CheckModLineVariant(modLine) then
+						active[modLine.line] = true
+					end
+				end
+				assert.equals(baseId == 1 or nil, active["You are Immune to Bleeding"])
+				assert.equals(baseId == 3 or nil, active["(30-40)% increased Elemental Ailment Threshold"])
 			end
 		end)
 
