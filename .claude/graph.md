@@ -1,4 +1,4 @@
-<!-- generated: 2026-12-15 @ 829a4130d — when this disagrees with the repo, the repo wins: fix the row. -->
+<!-- generated: 2026-12-16 @ 9c7ba2cce — when this disagrees with the repo, the repo wins: fix the row. -->
 
 ## Structure
 <!-- Mechanical rollup of the table below; regenerated wholesale. -->
