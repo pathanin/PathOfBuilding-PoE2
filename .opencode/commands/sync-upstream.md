@@ -22,7 +22,7 @@ Arguments other than `check`/`dry-run` are context, not instructions to re-plan:
    - **Why this is mechanical, not paranoid:** on 2026-07-23 a bare `gh pr merge 3` in the SimpleGraphic clone resolved to `PathOfBuildingCommunity/PathOfBuilding-SimpleGraphic#3` — an unrelated 2020 PR — because that clone had no `gh` default repo. It was a harmless no-op only by luck. Defaults are now set on both clones, but `--repo` is the guard that does not depend on config.
 2. **Never delete a topic branch until the PR is confirmed merged** (see step 8). `git branch -d` checks the *upstream tracking* branch, not the sync branch, so it happily deletes unmerged work once pushed — and deleting a PR's head branch on `origin` **closes** the PR.
 3. **Never leave a repo half-merged.** Any bail-out path runs `git merge --abort` (or `git reset --hard <pre-merge sha>`), returns to the sync branch, and confirms a clean tree.
-4. **Never overwrite `runtime/` without a backup** taken first (step 10).
+4. **Never overwrite `runtime/` without a backup** taken first (step 9).
 5. **When a choice affects the macOS port, the macOS port wins.** Upstream's Windows-oriented change is never a reason to drop a fork fix.
 6. **No worktree when there is nothing to do.** Never call `EnterWorktree` or `git worktree add` for this procedure. Step 1 is read-only and works on the main clones by absolute path, and step 2 branches inside those clones, so a worktree adds nothing. A run where both repos are up to date (or dry-run) must leave behind no branch, no worktree, no PR. The app creates a session worktree *before* this procedure runs, so that one is outside the procedure's control: start `/sync-upstream` sessions without a worktree, and if one was made anyway, leave it untouched and mention it in the report.
 
@@ -89,7 +89,7 @@ Merge convention on both forks: real merge commits via `gh pr merge --merge` (ne
 
 How long to wait for a pending result differs per repo, because their value differs:
 - **PoB-PoE2** — checks finish in ~2 min and `run_tests`/`check_modcache` exercise real Lua logic. Worth a short bounded wait (cap ~6 min); if still pending at the cap, proceed and note it in the report.
-- **SimpleGraphic** — `build_dll` takes ~24 min and, per the Context section, cannot validate the macOS fixes at all. Don't hold the run for it; proceed once the status has been read once. The step-12 smoke test is the gate that actually protects the port here.
+- **SimpleGraphic** — `build_dll` takes ~24 min and, per the Context section, cannot validate the macOS fixes at all. Don't hold the run for it; proceed once the status has been read once. The step-9 smoke test is the gate that actually protects the port here.
 
 Either way, note in the report what CI said and that checks may still be running afterward. This budget reflects the user's stated low regard for these forks' CI (2026-07-23); it is the knob to turn if that changes.
 
@@ -105,7 +105,7 @@ Both repos run **in parallel through step 7**, not one repo fully then the other
 
    Read its per-repo verdict and decide:
    - `SKIP:` → that repo is out for this run; the other proceeds. `SKIP: on '<x>', expected '<branch>'` normally means **a previous sync left a topic branch checked out** — report it, don't clean it up.
-   - `>>> UP TO DATE` → that repo has nothing to merge; skip steps 2-9 for it and cover it in the report.
+   - `>>> UP TO DATE` → that repo has nothing to merge; skip steps 2-8 for it and cover it in the report.
    - An empty P3 intersection does **not** mean safe. P5 is exactly the case that hides from it, so step 5 runs regardless.
    - Any flagged submodule pin → run the reachability check from the Context section.
    - Dry-run, or both repos up to date → stop here and report. Create nothing (invariant 6).
@@ -116,7 +116,7 @@ Both repos run **in parallel through step 7**, not one repo fully then the other
 
 3. **Merge.** `git merge upstream/<branch> --no-edit`. Conflicts → P2. Clean → continue.
 
-4. **Test (PoB-PoE2 only).** Run `busted --lua=luajit` from the repo root if both are on `PATH`; if not, say so plainly and rely on CI (`run_tests`, `check_modcache`). SimpleGraphic has no suite — instead record whether the merge touched C++/CMake/vcpkg-port files, which decides step 10.
+4. **Test (PoB-PoE2 only).** Run `busted --lua=luajit` from the repo root if both are on `PATH`; if not, say so plainly and rely on CI (`run_tests`, `check_modcache`). SimpleGraphic has no suite — instead record whether the merge touched C++/CMake/vcpkg-port files, which decides step 9.
 
 5. **Verify + repair the macOS port.** Run `bash <PoB-PoE2>/.claude/scripts/sync-upstream/verify-port.sh <PRE> <branch>` from inside the repo. It mechanizes P4 and P5: the fork delta measured before and after the merge against the same upstream point, per-file dropped lines, merge-resolution lines that no fork commit accounts for, file-mode changes, and newly added versioned sibling port dirs.
 
@@ -135,22 +135,7 @@ Both repos run **in parallel through step 7**, not one repo fully then the other
 
    Keep these as separate commands, never `&&`-compounds — splitting them is what clears an auto-mode denial. Then assert `git rev-list --count <branch>..upstream/<branch>` is 0, the tree is clean, and the fork delta survived on the sync branch.
 
-9. **Refresh `.claude/graph.md`** — PoB-PoE2 only, once its merge has landed on `dev`. A sync pulls in upstream's Lua refactors, so the repo graph goes stale on most runs; catching it here beats having a `Stop` hook block an unrelated turn days later. Run the checker the hook already uses:
-
-   ```sh
-   echo '{}' | python3 .claude/claude-graph/verify_graph.py Stop
-   ```
-
-   Silence means clean — nothing to do. Otherwise it names dead paths and dead symbols. Fix **only** the rows it names: re-derive that file's symbols from the current code, drop what is gone, add what replaced it, leave every other row untouched. Then bump the `<!-- generated: <date> @ <sha> -->` stamp in the header to today and the new sync-branch SHA, and re-run the checker until it is silent.
-
-   Two things not to do:
-   - Do **not** regenerate the whole file. The checker only verifies; there is no generator, and a wholesale rewrite loses hand-curated rows.
-   - Ignore a `Directories with no row` advisory for `src`, `src/Export`, `src/Export/Classes`, `src/Modules`. That one is a known artifact of this graph using per-file rows, not real staleness — do not hand-patch it.
-
-   A symbol the checker names may have been folded into another function rather than deleted (`setConnectorColor` → `renderConnector`, 2026-09-12). Check before assuming it vanished; if its replacement is already listed, deleting the dead name is the whole fix.
-
-
-10. **Rebuild + restage the macOS runtime** — only if SimpleGraphic actually merged changes to C++/CMake/vcpkg-port files (step 4). This is part of the command: without it the staged runtime is stale and the sync hasn't really landed for macOS. Takes ~5 min.
+9. **Rebuild + restage the macOS runtime** — only if SimpleGraphic actually merged changes to C++/CMake/vcpkg-port files (step 4). This is part of the command: without it the staged runtime is stale and the sync hasn't really landed for macOS. Takes ~5 min.
    1. Build from the synced SimpleGraphic tree (see `CLAUDE.md` for the canonical command; host triplet must match target):
       ```sh
       cmake -B build -S . -G Ninja -DCMAKE_BUILD_TYPE=Release \
@@ -164,7 +149,7 @@ Both repos run **in parallel through step 7**, not one repo fully then the other
    5. **Verify before trusting:** for every staged binary, each `@rpath` dependency must exist in `runtime/`. Ignore a dylib's own `LC_ID_DYLIB` (the first `otool -L` line) — the modules keep ids like `@rpath/liblcurl.dylib` while staged as `.so`, which is correct and pre-existing. Any genuinely unresolved dep → roll back from the backup and report.
    6. **Smoke-test:** launch `runtime/pob-poe2` for ~25 s, then terminate it and confirm no stray process. Pass = process survives with no `dyld` / `Library not loaded` / `Symbol not found` error. Good signs: `Renderer initialised`, `using GL_EXT_texture_compression_bptc` (ANGLE **Metal** backend live — its absence means the legacy-GL fallback regressed), `Unicode support detected` (a module on the new soname loaded), uniques/rares loaded. Failure → roll back from the backup, verify the restored runtime launches, and report. If the app cannot launch for environmental reasons (no display), skip the smoke test, keep the staged build, and say so.
 
-11. **Report.** Per repo: what was merged, whether the macOS port needed forward-porting and exactly what was re-applied, CI outcome, final SHA on the sync branch, anything skipped or bailed out of and why, plus whether `.claude/graph.md` needed rows fixed and which. Then the runtime outcome: rebuilt/restaged/smoke-tested, or why not, plus the backup path for rollback. State plainly what was **not** verified — Windows CI does not cover the macOS fixes, and `lzip.so`/`socket.so` load on demand so a boot test doesn't exercise them.
+10. **Report.** Per repo: what was merged, whether the macOS port needed forward-porting and exactly what was re-applied, CI outcome, final SHA on the sync branch, and anything skipped or bailed out of and why. Then the runtime outcome: rebuilt/restaged/smoke-tested, or why not, plus the backup path for rollback. State plainly what was **not** verified — Windows CI does not cover the macOS fixes, and `lzip.so`/`socket.so` load on demand so a boot test doesn't exercise them.
 
 ---
 

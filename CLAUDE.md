@@ -5,8 +5,6 @@ Path of Building for Path of Exile 2 — an offline build planner written in Lua
 
 The host boots the app by calling `src/Launch.lua` with the script path as `argv[0]` (not the program name), then `launch:OnInit()`.
 
-Before searching for a file or symbol, read `.claude/graph.md` — it maps modules, key symbols, and where to add new code.
-
 ## Conventions
 
 - Lua style comes from `.editorconfig`: **tabs** for indentation, `max_line_length` 360, and **trailing whitespace is not trimmed** — don't let an editor reformat it away.
