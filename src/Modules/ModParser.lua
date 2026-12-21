@@ -3604,10 +3604,6 @@ local specialModList = {
 	["idols socketed in this item gain the benefits of their bonded modifiers"] = {
 		flag("SocketedIdolsUseBondedModifiers"),
 	},
-	-- 1.0 Fox Idol wording: only the *other* Idols in the item gain their Bonded modifiers.
-	["other idols socketed in this item gain the benefits of their bonded modifiers"] = {
-		flag("SocketedOtherIdolsUseBondedModifiers"),
-	},
 	-- Item local modifiers
 	["has no spirit"] = { flag("NoSpirit") },
 	["has no sockets"] = { flag("NoSockets") },
